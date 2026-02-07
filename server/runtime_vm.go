@@ -17,6 +17,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/dop251/goja"
@@ -33,8 +34,47 @@ type JavaScriptVM struct {
 
 // NewJavaScriptVM creates a new JavaScript VM instance
 func NewJavaScriptVM(vmID string, logger *zap.Logger) *JavaScriptVM {
+	runtime := goja.New()
+
+	console := runtime.NewObject()
+
+	// helper برای تبدیل آرگومان‌ها
+	exportArgs := func(call goja.FunctionCall) []interface{} {
+		args := make([]interface{}, len(call.Arguments))
+		for i, arg := range call.Arguments {
+			args[i] = arg.Export()
+		}
+		return args
+	}
+
+	_ = console.Set("log", func(call goja.FunctionCall) goja.Value {
+		logger.Info("[JS console.log]",
+			zap.String("vmID", vmID),
+			zap.Any("args", exportArgs(call)),
+		)
+		return goja.Undefined()
+	})
+
+	_ = console.Set("warn", func(call goja.FunctionCall) goja.Value {
+		logger.Warn("[JS console.warn]",
+			zap.String("vmID", vmID),
+			zap.Any("args", exportArgs(call)),
+		)
+		return goja.Undefined()
+	})
+
+	_ = console.Set("error", func(call goja.FunctionCall) goja.Value {
+		logger.Error("[JS console.error]",
+			zap.String("vmID", vmID),
+			zap.Any("args", exportArgs(call)),
+		)
+		return goja.Undefined()
+	})
+
+	runtime.Set("console", console)
+
 	return &JavaScriptVM{
-		runtime: goja.New(),
+		runtime: runtime,
 		logger:  logger,
 		vmID:    vmID,
 	}
@@ -60,33 +100,61 @@ func (vm *JavaScriptVM) LoadScript(script string) error {
 }
 
 // CallFunction calls a JavaScript function in the VM
-func (vm *JavaScriptVM) CallFunction(functionName string, args ...interface{}) (interface{}, error) {
+func (vm *JavaScriptVM) CallFunction(functionPath string, args ...interface{}) (interface{}, error) {
 	vm.mu.RLock()
 	defer vm.mu.RUnlock()
 
-	// Get the function from the runtime
-	fn, ok := goja.AssertFunction(vm.runtime.Get(functionName))
-	if !ok {
-		return nil, fmt.Errorf("function '%s' not found or is not a function", functionName)
+	parts := strings.Split(functionPath, ".")
+	if len(parts) == 0 {
+		return nil, errors.New("empty function path")
 	}
 
-	// Convert Go values to goja values
+	// Resolve path
+	var (
+		val    goja.Value = vm.runtime.Get(parts[0])
+		parent *goja.Object
+	)
+
+	if goja.IsUndefined(val) {
+		return nil, fmt.Errorf("'%s' is not defined", parts[0])
+	}
+
+	for i := 1; i < len(parts); i++ {
+		obj := val.ToObject(vm.runtime)
+		parent = obj
+		val = obj.Get(parts[i])
+
+		if goja.IsUndefined(val) {
+			return nil, fmt.Errorf("'%s' is not defined", strings.Join(parts[:i+1], "."))
+		}
+	}
+
+	// If it's a global function
+	if parent == nil {
+		parent = vm.runtime.GlobalObject()
+	}
+
+	fn, ok := goja.AssertFunction(val)
+	if !ok {
+		return nil, fmt.Errorf("'%s' is not a function", functionPath)
+	}
+
+	// Convert args
 	gojaArgs := make([]goja.Value, len(args))
 	for i, arg := range args {
 		gojaArgs[i] = vm.runtime.ToValue(arg)
 	}
 
-	// Call the function
-	result, err := fn(goja.Undefined(), gojaArgs...)
+	// Call with proper `this`
+	result, err := fn(parent, gojaArgs...)
 	if err != nil {
 		vm.logger.Error("Failed to call function in VM",
 			zap.String("vmID", vm.vmID),
-			zap.String("function", functionName),
+			zap.String("function", functionPath),
 			zap.Error(err))
-		return nil, fmt.Errorf("failed to call function '%s': %w", functionName, err)
+		return nil, fmt.Errorf("failed to call '%s': %w", functionPath, err)
 	}
 
-	// Convert goja value back to Go interface{}
 	return result.Export(), nil
 }
 
