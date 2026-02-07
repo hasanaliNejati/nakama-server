@@ -4554,9 +4554,9 @@ func (n *RuntimeGoNakamaModule) VMCallFunction(vmID, functionName string, args .
 		return nil, errors.New("functionName cannot be empty")
 	}
 
-	n.vmLock.RLock()
+	n.vmLock.Lock()
 	vm, exists := n.vmInstances[vmID]
-	n.vmLock.RUnlock()
+	n.vmLock.Unlock()
 
 	if !exists {
 		return nil, fmt.Errorf("VM with ID '%s' not found", vmID)

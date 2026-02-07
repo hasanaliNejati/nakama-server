@@ -101,8 +101,8 @@ func (vm *JavaScriptVM) LoadScript(script string) error {
 
 // CallFunction calls a JavaScript function in the VM
 func (vm *JavaScriptVM) CallFunction(functionPath string, args ...interface{}) (interface{}, error) {
-	vm.mu.RLock()
-	defer vm.mu.RUnlock()
+	vm.mu.Lock()
+	defer vm.mu.Unlock()
 
 	parts := strings.Split(functionPath, ".")
 	if len(parts) == 0 {
